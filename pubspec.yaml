@@ -88,6 +88,7 @@ dev_dependencies:
   firebase_core_platform_interface: ^7.0.1
   flutter_test:
     sdk: flutter
+  in_app_purchase_platform_interface: ^1.4.0
 
   # The "flutter_lints" package below contains a set of recommended lints to
   # encourage good coding practices. The lint set provided by the package is

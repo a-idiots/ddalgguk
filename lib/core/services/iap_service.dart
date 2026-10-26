@@ -55,6 +55,9 @@ enum IapEventType {
   /// 결제는 됐지만 지금 서버 검증을 마칠 수 없었다. 재시도 대기열에 넣었다.
   verificationDeferred,
 
+  /// 결과가 아직 오지 않았다. 구매 성공 여부를 단정하지 않고 화면 잠금을 푼다.
+  timedOut,
+
   /// 결제에 실패했다.
   failed,
 }
@@ -127,8 +130,7 @@ class IapService {
 
   Stream<IapEvent> get events => _events.stream;
 
-  EntitlementService get _entitlements =>
-      _ref.read(entitlementServiceProvider);
+  EntitlementService get _entitlements => _ref.read(entitlementServiceProvider);
 
   String get _platform =>
       defaultTargetPlatform == TargetPlatform.iOS ? 'ios' : 'android';
@@ -226,16 +228,15 @@ class IapService {
       return '스토어에 연결할 수 없습니다.';
     }
 
-    final products = await loadProducts();
-    final matches = products.where((p) => p.id == productId).toList();
-    if (matches.isEmpty) {
-      return '상품 정보를 불러올 수 없습니다.\n($productId)';
-    }
-    final product = matches.first;
-
-    _beginPurchase(productId);
     try {
-      await InAppPurchase.instance.buyNonConsumable(
+      final products = await loadProducts();
+      final matches = products.where((p) => p.id == productId).toList();
+      if (matches.isEmpty) {
+        return '상품 정보를 불러올 수 없습니다.\n($productId)';
+      }
+      final product = matches.first;
+      _beginPurchase(productId);
+      final started = await InAppPurchase.instance.buyNonConsumable(
         purchaseParam: PurchaseParam(
           productDetails: product,
           // Apple의 appAccountToken으로 전달된다. 이 값이 있으면 서버가 갱신·환불
@@ -243,9 +244,14 @@ class IapService {
           applicationUserName: _appAccountToken(),
         ),
       );
+      if (!started) {
+        _endPurchase();
+        return '결제를 시작할 수 없습니다. 잠시 후 다시 시도해 주세요.';
+      }
     } on PlatformException catch (e) {
       _endPurchase();
       if (_isCancellation(e.code)) {
+        _emit(IapEvent(IapEventType.canceled, productId: productId));
         return null;
       }
       return '결제를 시작할 수 없습니다.\n(${e.message ?? e.code})';
@@ -274,6 +280,13 @@ class IapService {
       if (_inFlightProductId != null) {
         debugPrint('IAP purchase watchdog fired for $_inFlightProductId');
         _endPurchase();
+        _emit(
+          IapEvent(
+            IapEventType.timedOut,
+            productId: productId,
+            message: '결제 결과 확인이 지연되고 있습니다. 구매 내역을 복원해 주세요.',
+          ),
+        );
       }
     });
   }
@@ -319,9 +332,7 @@ class IapService {
   ///
   /// [clearCacheIfEmpty]가 true면, 복원이 정상적으로 끝났고 PRO 상품이 전혀 없을
   /// 때 로컬 캐시를 지운다. 만료된 구독을 정리하는 경로다.
-  Future<RestoreOutcome> restorePurchases({
-    bool clearCacheIfEmpty = false,
-  }) {
+  Future<RestoreOutcome> restorePurchases({bool clearCacheIfEmpty = false}) {
     // 복원은 `_restoreFoundPro` 하나로 결과를 모으기 때문에 동시에 두 번 돌면
     // 서로의 결과를 지운다. 앱 시작 시 자동 복원과 사용자가 누른 복원이 겹칠 수
     // 있으므로, 이미 진행 중이면 그 결과를 함께 쓴다.
@@ -338,9 +349,7 @@ class IapService {
     });
   }
 
-  Future<RestoreOutcome> _runRestore({
-    required bool clearCacheIfEmpty,
-  }) async {
+  Future<RestoreOutcome> _runRestore({required bool clearCacheIfEmpty}) async {
     if (!await _storeAvailable()) {
       return const RestoreOutcome(
         completed: false,
@@ -414,6 +423,8 @@ class IapService {
           await _handleOwnedPurchase(purchase);
         case PurchaseStatus.pending:
           debugPrint('IAP purchase pending: ${purchase.productID}');
+          // 화면은 풀되 중복 구매 잠금은 결과가 오거나 watchdog이 끝날 때까지
+          // 유지한다. 승인 거절 알림이 오지 않아도 영구 잠금으로 남지 않는다.
           _emit(IapEvent(IapEventType.pending, productId: purchase.productID));
         case PurchaseStatus.canceled:
           _resolveInFlight(purchase.productID);

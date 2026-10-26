@@ -144,6 +144,7 @@ class _ProPlanPopupState extends ConsumerState<ProPlanPopup> {
     }
     switch (event.type) {
       case IapEventType.pending:
+        setState(() => _purchasing = false);
         _showMessage('결제 승인을 기다리고 있습니다.');
       case IapEventType.succeeded:
         // proProvider가 true로 바뀌면 아래 ref.listen이 팝업을 닫는다.
@@ -156,6 +157,9 @@ class _ProPlanPopupState extends ConsumerState<ProPlanPopup> {
       case IapEventType.verificationDeferred:
         setState(() => _purchasing = false);
         _showMessage(event.message ?? '결제가 완료됐습니다. 잠시 후 자동으로 확인됩니다.');
+      case IapEventType.timedOut:
+        setState(() => _purchasing = false);
+        _showMessage(event.message ?? '결제 결과 확인이 지연되고 있습니다.');
     }
   }
 
@@ -437,8 +441,9 @@ class _PaymentCard extends StatelessWidget {
       _isSubscription ? '1년마다 자동 갱신' : '한번의 결제로 프로 기능을 영원히!';
 
   /// 스토어가 알려주지 않는 정가는 원화 가격일 때만 취소선으로 보여준다.
-  String? get _listPrice =>
-      product.currencyCode == _kKrwCurrencyCode ? _kKrwListPrice[product.id] : null;
+  String? get _listPrice => product.currencyCode == _kKrwCurrencyCode
+      ? _kKrwListPrice[product.id]
+      : null;
 
   @override
   Widget build(BuildContext context) {
