@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:firebase_auth/firebase_auth.dart';
@@ -34,8 +35,22 @@ const List<int> kFreeDefaultDrinkIds = [1, 2, 5, 4, 3];
 /// 없다"고 확인해준 경우에는 캐시를 지워야 한다
 /// ([markStoreReportedNoPurchases]).
 class ProNotifier extends AsyncNotifier<bool> {
+  ProNotifier({DateTime Function()? now}) : _now = now ?? DateTime.now;
+
+  final DateTime Function() _now;
+  Timer? _expiryTimer;
+  Entitlement? _currentEntitlement;
+  int _generation = 0;
+
   @override
   Future<bool> build() async {
+    final generation = ++_generation;
+    _expiryTimer?.cancel();
+    ref.onDispose(() {
+      _generation++;
+      _expiryTimer?.cancel();
+      _currentEntitlement = null;
+    });
     final entitlementAsync = ref.watch(entitlementProvider);
     final prefs = await SharedPreferences.getInstance();
     await _migrateLegacyKeys(prefs);
@@ -45,13 +60,42 @@ class ProNotifier extends AsyncNotifier<bool> {
       if (entitlement != null) {
         // 서버가 판단한 값이 정답. 다음 오프라인 실행을 위해 캐시에 저장한다.
         await _writeCache(prefs, entitlement);
-        return entitlement.isActiveAt(DateTime.now());
+        return _evaluateEntitlement(entitlement, generation: generation);
       }
       // 문서가 아직 없다 = 서버가 검증한 결제가 없다. 캐시를 지우지는 않는다.
       // (업데이트 직후 기존 구매자는 복원이 끝나기 전이라 문서가 없을 수 있다.)
     }
 
-    return _readCache(prefs)?.isActiveAt(DateTime.now()) ?? false;
+    return _evaluateEntitlement(_readCache(prefs), generation: generation);
+  }
+
+  bool _evaluateEntitlement(Entitlement? entitlement, {int? generation}) {
+    final now = _now();
+    final active = entitlement?.isActiveAt(now) ?? false;
+    // 재계산/폐기 이전에 시작한 비동기 작업이 뒤늦게 끝나도 타이머를 살리지 않는다.
+    if (generation != null && generation != _generation) {
+      return active;
+    }
+    _expiryTimer?.cancel();
+    _expiryTimer = null;
+    _currentEntitlement = entitlement;
+    final expiry = entitlement?.expiresAt;
+    if (active && expiry != null) {
+      _expiryTimer = Timer(expiry.difference(now), () {
+        // 서버 스냅샷이 바뀌지 않아도 만료를 반영한다. 시계가 뒤로 이동했다면
+        // 남은 시간으로 다시 예약하고, 새 권한을 받으면 이 타이머는 취소된다.
+        state = AsyncValue.data(_evaluateEntitlement(entitlement));
+      });
+    }
+    return active;
+  }
+
+  /// 백그라운드에서 돌아오면 기기의 현재 시각으로 즉시 다시 확인한다.
+  void refreshExpiry() {
+    final entitlement = _currentEntitlement;
+    if (entitlement != null) {
+      state = AsyncValue.data(_evaluateEntitlement(entitlement));
+    }
   }
 
   /// 서버 검증이 성공한 직후 호출한다.
@@ -59,9 +103,13 @@ class ProNotifier extends AsyncNotifier<bool> {
   /// Firestore 스트림도 곧 같은 값을 전달하지만, 결제 직후 화면 반응을 기다리게
   /// 하지 않기 위해 응답으로 받은 값을 즉시 반영한다.
   Future<void> applyVerifiedEntitlement(Entitlement entitlement) async {
+    final generation = _generation;
     final prefs = await SharedPreferences.getInstance();
     await _writeCache(prefs, entitlement);
-    state = AsyncValue.data(entitlement.isActiveAt(DateTime.now()));
+    if (generation != _generation) {
+      return;
+    }
+    state = AsyncValue.data(_evaluateEntitlement(entitlement));
   }
 
   /// 스토어가 "이 계정에는 유효한 구매가 없다"고 확인해준 경우에만 호출한다.

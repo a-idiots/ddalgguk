@@ -12,6 +12,7 @@ import 'package:ddalgguk/firebase_options.dart';
 import 'package:kakao_flutter_sdk_user/kakao_flutter_sdk_user.dart';
 
 import 'package:ddalgguk/core/router/app_router.dart';
+import 'package:ddalgguk/core/providers/pro_provider.dart';
 import 'package:ddalgguk/core/services/iap_service.dart';
 import 'package:ddalgguk/features/profile/data/providers/goal_widget_sync_provider.dart';
 import 'package:ddalgguk/features/profile/data/providers/monthly_calendar_widget_sync_provider.dart';
@@ -129,6 +130,7 @@ class _DdalggukAppState extends ConsumerState<DdalggukApp>
     if (state != AppLifecycleState.resumed) {
       return;
     }
+    ref.read(proProvider.notifier).refreshExpiry();
     // 복귀할 때 권한을 다시 맞춘다. 구독이 만료됐거나 환불된 경우, 그리고 밀린
     // 영수증 검증이 있는 경우를 여기서 정리한다. 서버 쪽에 자체 캐시 창이 있어서
     // 매번 스토어를 두드리지는 않는다.
