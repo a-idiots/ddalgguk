@@ -172,12 +172,9 @@ export function mergeRecord(
     return merged;
   }
 
-  // The incoming snapshot is older. Keep what we have, but record that we did
-  // look, and never lose a revocation either payload knows about.
+  // An older refund must not undo a newer renewal or REFUND_REVERSED either.
   merged[key] = {
     ...existing,
-    revokedAtMs: existing.revokedAtMs ?? incoming.revokedAtMs,
-    revocationReason: existing.revocationReason ?? incoming.revocationReason,
     lastVerifiedAtMs: Math.max(
       existing.lastVerifiedAtMs,
       incoming.lastVerifiedAtMs,
@@ -190,16 +187,36 @@ export function isStaleAgainst(
   incoming: PurchaseRecord,
   existing: PurchaseRecord,
 ): boolean {
-  // A revocation is always worth applying, whatever the timestamps say: it is
-  // the one transition that must never be lost.
-  if (incoming.revokedAtMs !== null && existing.revokedAtMs === null) {
-    return false;
+  // Apple refunds a specific renewal transaction, not the whole subscription
+  // chain. A newly signed refund for an older paid period cannot revoke the
+  // later renewal represented by the same originalTransactionId.
+  if (
+    incoming.source === 'app_store' && existing.source === 'app_store' &&
+    incoming.kind === 'subscription' && existing.kind === 'subscription' &&
+    incoming.latestTransactionId !== null && existing.latestTransactionId !== null &&
+    incoming.latestTransactionId !== existing.latestTransactionId &&
+    incoming.purchaseDateMs !== null && existing.purchaseDateMs !== null &&
+    incoming.purchaseDateMs !== existing.purchaseDateMs
+  ) {
+    return incoming.purchaseDateMs < existing.purchaseDateMs;
   }
   // When both sides carry a store-issued timestamp, that settles it — and it is
   // what lets an authoritative re-read shorten an expiry (a paused or on-hold
   // subscription) instead of being mistaken for stale data.
   if (incoming.signedAtMs !== null && existing.signedAtMs !== null) {
-    return incoming.signedAtMs < existing.signedAtMs;
+    if (incoming.signedAtMs !== existing.signedAtMs) {
+      return incoming.signedAtMs < existing.signedAtMs;
+    }
+    // An equal timestamp cannot prove that a revocation was reversed.
+    return existing.revokedAtMs !== null && incoming.revokedAtMs === null;
+  }
+  // Without reliable ordering, keep revocations until a demonstrably newer
+  // snapshot restores access. A first revocation is still applied immediately.
+  if (incoming.revokedAtMs !== null && existing.revokedAtMs === null) {
+    return false;
+  }
+  if (existing.revokedAtMs !== null && incoming.revokedAtMs === null) {
+    return true;
   }
   // Without one, fall back to never shortening a known-longer entitlement.
   const incomingExpiry = incoming.expiresAtMs ?? Number.MAX_SAFE_INTEGER;

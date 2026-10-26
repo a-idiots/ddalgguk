@@ -183,10 +183,10 @@ describe('isStaleAgainst', () => {
     assert.equal(isStaleAgainst(incoming, existing), false);
   });
 
-  it('always accepts a revocation', () => {
+  it('rejects a revocation older than the current snapshot', () => {
     const existing = subscription({signedAtMs: NOW + DAY});
     const incoming = subscription({signedAtMs: NOW, revokedAtMs: NOW});
-    assert.equal(isStaleAgainst(incoming, existing), false);
+    assert.equal(isStaleAgainst(incoming, existing), true);
   });
 
   it('falls back to not shortening when timestamps are missing', () => {
@@ -228,7 +228,7 @@ describe('mergeRecord', () => {
     assert.equal(merged[key]?.expiresAtMs, NOW + 395 * DAY);
   });
 
-  it('never loses a revocation reported by a stale payload', () => {
+  it('keeps a newer renewal when an old refund arrives late', () => {
     const key = 'app_store_2000000222';
     const current = subscription({signedAtMs: NOW});
     const staleRefund = subscription({
@@ -238,7 +238,58 @@ describe('mergeRecord', () => {
       revocationReason: 'refunded_other',
     });
     const merged = mergeRecord({[key]: current}, staleRefund);
-    assert.equal(merged[key]?.revokedAtMs, NOW - DAY);
-    assert.equal(isRecordActive(merged[key] as PurchaseRecord, NOW), false);
+    assert.equal(merged[key]?.revokedAtMs, null);
+    assert.equal(isRecordActive(merged[key] as PurchaseRecord, NOW), true);
+  });
+
+  it('does not let a delayed refund undo REFUND_REVERSED for a lifetime purchase', () => {
+    const reversed = record({signedAtMs: NOW});
+    const key = recordKey(reversed.source, reversed.transactionId);
+    const refund = record({
+      signedAtMs: NOW - DAY,
+      revokedAtMs: NOW - DAY,
+      revocationReason: 'refunded_other',
+    });
+    assert.equal(summarize(mergeRecord({[key]: reversed}, refund), NOW).isPro, true);
+  });
+
+  it('applies a current refund and then a newer reversal', () => {
+    const current = record({signedAtMs: NOW - DAY});
+    const key = recordKey(current.source, current.transactionId);
+    const refund = record({signedAtMs: NOW, revokedAtMs: NOW});
+    const refunded = mergeRecord({[key]: current}, refund);
+    assert.equal(summarize(refunded, NOW).isPro, false);
+    const reversed = mergeRecord(refunded, record({signedAtMs: NOW + 1}));
+    assert.equal(summarize(reversed, NOW).isPro, true);
+  });
+
+  it('does not let a replayed pre-refund snapshot restore access', () => {
+    const refund = record({signedAtMs: NOW, revokedAtMs: NOW});
+    const key = recordKey(refund.source, refund.transactionId);
+    for (const signedAtMs of [NOW - 1, NOW, null]) {
+      const merged = mergeRecord({[key]: refund}, record({signedAtMs}));
+      assert.equal(summarize(merged, NOW).isPro, false);
+    }
+  });
+
+  it('still applies refunds when ordering timestamps are unavailable', () => {
+    const current = record({signedAtMs: null});
+    const key = recordKey(current.source, current.transactionId);
+    const refund = record({signedAtMs: null, revokedAtMs: NOW});
+    assert.equal(summarize(mergeRecord({[key]: current}, refund), NOW).isPro, false);
+  });
+
+  it('ignores a freshly signed refund of an older subscription period', () => {
+    const current = subscription({latestTransactionId: 'renewal', purchaseDateMs: NOW});
+    const key = recordKey(current.source, current.transactionId);
+    const oldPeriodRefund = subscription({
+      latestTransactionId: 'previous-period',
+      purchaseDateMs: NOW - DAY,
+      signedAtMs: NOW + 1,
+      revokedAtMs: NOW,
+    });
+    const merged = mergeRecord({[key]: current}, oldPeriodRefund);
+    assert.equal(merged[key]?.latestTransactionId, 'renewal');
+    assert.equal(summarize(merged, NOW).isPro, true);
   });
 });
