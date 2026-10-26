@@ -12,6 +12,8 @@ import {
   AppStoreServerAPIClient,
   Environment,
   SignedDataVerifier,
+  VerificationException,
+  VerificationStatus,
 } from '@apple/app-store-server-library';
 
 import {
@@ -81,30 +83,46 @@ function signingKey(): string {
   return raw.replace(/\\n/g, '\n');
 }
 
-let transactionVerifierInstance: SignedDataVerifier | null = null;
+const verifierCache = new Map<Environment, SignedDataVerifier>();
 
-/**
- * Verifier used for transaction JWS received from a device.
- *
- * The library only enforces bundle id / environment for *notifications*, so a
- * single production-configured verifier can check the signature of both
- * production and sandbox transactions — and callers must validate bundle id and
- * environment themselves. See verifyAppleTransaction.
- */
-export function transactionVerifier(): SignedDataVerifier {
-  if (!transactionVerifierInstance) {
-    transactionVerifierInstance = new SignedDataVerifier(
-      appleRootCertificates(),
-      ENABLE_ONLINE_CHECKS,
-      Environment.PRODUCTION,
-      appleBundleId(),
-      appleAppAppleId(),
-    );
+function storeVerifier(
+  environment: Environment.PRODUCTION | Environment.SANDBOX,
+): SignedDataVerifier {
+  const cached = verifierCache.get(environment);
+  if (cached) {
+    return cached;
   }
-  return transactionVerifierInstance;
+  const verifier = new SignedDataVerifier(
+    appleRootCertificates(),
+    ENABLE_ONLINE_CHECKS,
+    environment,
+    appleBundleId(),
+    environment === Environment.PRODUCTION ? appleAppAppleId() : undefined,
+  );
+  verifierCache.set(environment, verifier);
+  return verifier;
 }
 
-const notificationVerifierCache = new Map<Environment, SignedDataVerifier>();
+/**
+ * Transactions and renewal info are environment-bound too. Retry with Sandbox
+ * only after the Production verifier has verified the signature but rejected
+ * the environment. Invalid signatures and app identifiers must still fail.
+ */
+export async function verifyInStoreEnvironment<T>(
+  verify: (verifier: SignedDataVerifier) => Promise<T>,
+): Promise<T> {
+  try {
+    return await verify(storeVerifier(Environment.PRODUCTION));
+  } catch (error) {
+    if (
+      !(error instanceof VerificationException) ||
+      error.status !== VerificationStatus.INVALID_ENVIRONMENT
+    ) {
+      throw error;
+    }
+  }
+  return verify(storeVerifier(Environment.SANDBOX));
+}
 
 /**
  * Notification verifiers, production first.
@@ -114,22 +132,10 @@ const notificationVerifierCache = new Map<Environment, SignedDataVerifier>();
  * TestFlight testers generate sandbox notifications for a production app.
  */
 export function notificationVerifiers(): SignedDataVerifier[] {
-  const environments = [Environment.PRODUCTION, Environment.SANDBOX];
-  return environments.map((environment) => {
-    const cached = notificationVerifierCache.get(environment);
-    if (cached) {
-      return cached;
-    }
-    const verifier = new SignedDataVerifier(
-      appleRootCertificates(),
-      ENABLE_ONLINE_CHECKS,
-      environment,
-      appleBundleId(),
-      environment === Environment.PRODUCTION ? appleAppAppleId() : undefined,
-    );
-    notificationVerifierCache.set(environment, verifier);
-    return verifier;
-  });
+  return [
+    storeVerifier(Environment.PRODUCTION),
+    storeVerifier(Environment.SANDBOX),
+  ];
 }
 
 const apiClientCache = new Map<string, AppStoreServerAPIClient>();

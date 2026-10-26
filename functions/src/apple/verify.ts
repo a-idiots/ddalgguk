@@ -31,7 +31,7 @@ import {
   UntrustedPayloadError,
 } from '../errors';
 import {AppleRenewalFields, appleRecord} from './entitlement';
-import {apiClient, toEnvironment, transactionVerifier} from './verifier';
+import {apiClient, toEnvironment, verifyInStoreEnvironment} from './verifier';
 
 export interface AppleVerification {
   record: PurchaseRecord;
@@ -64,8 +64,8 @@ async function decodeTransaction(
   signedTransaction: string,
 ): Promise<JWSTransactionDecodedPayload> {
   try {
-    return await transactionVerifier().verifyAndDecodeTransaction(
-      signedTransaction,
+    return await verifyInStoreEnvironment((verifier) =>
+      verifier.verifyAndDecodeTransaction(signedTransaction),
     );
   } catch (error) {
     if (error instanceof VerificationException) {
@@ -91,8 +91,8 @@ async function decodeRenewalInfo(
     return undefined;
   }
   try {
-    return await transactionVerifier().verifyAndDecodeRenewalInfo(
-      signedRenewalInfo,
+    return await verifyInStoreEnvironment((verifier) =>
+      verifier.verifyAndDecodeRenewalInfo(signedRenewalInfo),
     );
   } catch (error) {
     // Renewal info only refines the record (grace period, auto-renew flag);
@@ -122,11 +122,8 @@ function renewalFields(
 }
 
 /**
- * Checks the fields the signed-data verifier does not check itself.
- *
- * verifyAndDecodeTransaction validates the signature and certificate chain but
- * not the bundle id, so without this a validly-signed transaction from a
- * different Apple app would be accepted.
+ * Defensively checks the verified app identity and restricts API lookups to
+ * Apple's Production and Sandbox environments.
  */
 function assertExpectedApp(payload: JWSTransactionDecodedPayload): Environment {
   const expectedBundleId = appleBundleId();
