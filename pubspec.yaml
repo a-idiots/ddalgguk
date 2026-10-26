@@ -84,6 +84,7 @@ dependencies:
   in_app_review: ^2.0.11
 
 dev_dependencies:
+  firebase_core_platform_interface: ^7.0.1
   flutter_test:
     sdk: flutter
 

@@ -15,7 +15,7 @@ const _kProKey = 'pro_enabled';
 /// 존중하려면 bool 하나로는 부족하다.
 const _kProCacheKey = 'pro_cache';
 
-/// 개발용 수동 토글(설정 화면의 숨은 제스처). 서버 판단보다 우선한다.
+/// 이전 버전의 수동 토글. 더 이상 권한으로 인정하지 않고 정리만 한다.
 const _kProOverrideKey = 'pro_override';
 
 const _kLegacyProKey = 'debug_pro_enabled';
@@ -26,11 +26,10 @@ const List<int> kFreeDefaultDrinkIds = [1, 2, 5, 4, 3];
 /// PRO 여부를 판단한다.
 ///
 /// 우선순위:
-///   1. 로컬 수동 override — 설정 화면의 숨은 토글(의도된 기능)
-///   2. 서버 권한 문서 — 스토어 영수증이 서버에서 검증된 결과
-///   3. 마지막으로 알던 값(캐시) — 오프라인이거나 아직 검증 전일 때
+///   1. 서버 권한 문서 — 스토어 영수증이 서버에서 검증된 결과
+///   2. 마지막으로 알던 값(캐시) — 오프라인이거나 아직 검증 전일 때
 ///
-/// 3번이 필요한 이유: 서버 문서가 "없음"인 것과 "권한 없음"인 것은 다르다.
+/// 2번이 필요한 이유: 서버 문서가 "없음"인 것과 "권한 없음"인 것은 다르다.
 /// 네트워크가 없다고 유료 사용자를 강등하면 안 되고, 반대로 스토어가 "가진 구매가
 /// 없다"고 확인해준 경우에는 캐시를 지워야 한다
 /// ([markStoreReportedNoPurchases]).
@@ -40,11 +39,6 @@ class ProNotifier extends AsyncNotifier<bool> {
     final entitlementAsync = ref.watch(entitlementProvider);
     final prefs = await SharedPreferences.getInstance();
     await _migrateLegacyKeys(prefs);
-
-    final override = _readOverride(prefs);
-    if (override != null) {
-      return override;
-    }
 
     if (entitlementAsync.hasValue) {
       final entitlement = entitlementAsync.value;
@@ -60,21 +54,6 @@ class ProNotifier extends AsyncNotifier<bool> {
     return _readCache(prefs)?.isActiveAt(DateTime.now()) ?? false;
   }
 
-  /// 설정 화면의 숨은 토글용.
-  ///
-  /// true는 override를 켜고, false는 override를 지워 실제 권한 상태로 되돌린다.
-  /// false를 그대로 고정해버리면 실제 유료 사용자가 실수로 토글했을 때 영구히
-  /// PRO를 잃게 되므로 이렇게 나눈다.
-  Future<void> setValue(bool value) async {
-    final prefs = await SharedPreferences.getInstance();
-    if (value) {
-      await prefs.setBool(_kProOverrideKey, true);
-    } else {
-      await prefs.remove(_kProOverrideKey);
-    }
-    ref.invalidateSelf();
-  }
-
   /// 서버 검증이 성공한 직후 호출한다.
   ///
   /// Firestore 스트림도 곧 같은 값을 전달하지만, 결제 직후 화면 반응을 기다리게
@@ -82,10 +61,6 @@ class ProNotifier extends AsyncNotifier<bool> {
   Future<void> applyVerifiedEntitlement(Entitlement entitlement) async {
     final prefs = await SharedPreferences.getInstance();
     await _writeCache(prefs, entitlement);
-    final override = _readOverride(prefs);
-    if (override != null) {
-      return;
-    }
     state = AsyncValue.data(entitlement.isActiveAt(DateTime.now()));
   }
 
@@ -98,17 +73,7 @@ class ProNotifier extends AsyncNotifier<bool> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_kProCacheKey);
     await prefs.setBool(_kProKey, false);
-    if (_readOverride(prefs) != null) {
-      return;
-    }
     ref.invalidateSelf();
-  }
-
-  bool? _readOverride(SharedPreferences prefs) {
-    if (!prefs.containsKey(_kProOverrideKey)) {
-      return null;
-    }
-    return prefs.getBool(_kProOverrideKey);
   }
 
   Future<void> _writeCache(
@@ -169,6 +134,9 @@ class ProNotifier extends AsyncNotifier<bool> {
   }
 
   Future<void> _migrateLegacyKeys(SharedPreferences prefs) async {
+    if (prefs.containsKey(_kProOverrideKey)) {
+      await prefs.remove(_kProOverrideKey);
+    }
     if (!prefs.containsKey(_kProKey) && prefs.containsKey(_kLegacyProKey)) {
       final legacy = prefs.getBool(_kLegacyProKey) ?? false;
       await prefs.setBool(_kProKey, legacy);
