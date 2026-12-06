@@ -8,7 +8,11 @@
 import {PurchaseRecord} from '../entitlement';
 import {MalformedTransactionError, UnsupportedProductError} from '../errors';
 import {proProduct} from '../products';
-import {PlayProductPurchase, PlaySubscriptionPurchase} from './client';
+import {
+  PlayProductPurchase,
+  PlaySubscriptionLineItem,
+  PlaySubscriptionPurchase,
+} from './client';
 
 /** purchaseState values on the one-time product endpoint. */
 const PRODUCT_PURCHASED = 0;
@@ -99,20 +103,60 @@ export function playProductRecord(
   };
 }
 
+/**
+ * Decides which product a subscription purchase actually bought.
+ *
+ * The subscriptionsv2 endpoint is keyed by the purchase token alone, so the
+ * product id that arrives with a verification request is a client claim, not a
+ * fact — a token for any subscription in the package would be answered just the
+ * same. Only the line items Play returns can settle what was bought, and one of
+ * them has to name a subscription from the catalog.
+ *
+ * Returns null when Play describes no line items at all. Such a purchase has no
+ * expiry either, so the record built from it can never grant access.
+ */
+function entitlingLineItem(
+  purchase: PlaySubscriptionPurchase,
+  requestedProductId: string,
+): PlaySubscriptionLineItem | null {
+  const lineItems = purchase.lineItems ?? [];
+  if (lineItems.length === 0) {
+    return null;
+  }
+  const entitling = lineItems.filter(
+    (item) => proProduct(item.productId)?.kind === 'subscription',
+  );
+  const first = entitling[0];
+  if (!first) {
+    throw new UnsupportedProductError(
+      lineItems.map((item) => item.productId ?? '<unnamed>').join(', '),
+    );
+  }
+  // A purchase can carry several line items, so the requested one is the right
+  // tie-breaker — but only when it is genuinely among them.
+  return (
+    entitling.find((item) => item.productId === requestedProductId) ?? first
+  );
+}
+
 export function playSubscriptionRecord(
-  productId: string,
+  requestedProductId: string,
   purchase: PlaySubscriptionPurchase,
   nowMs: number,
 ): PurchaseRecord {
+  const lineItem = entitlingLineItem(purchase, requestedProductId);
+  const productId = lineItem?.productId ?? requestedProductId;
   const product = proProduct(productId);
   if (!product) {
     throw new UnsupportedProductError(productId);
   }
+  if (product.kind !== 'subscription') {
+    throw new MalformedTransactionError(
+      `${productId} is a one-time product but was verified as a subscription`,
+    );
+  }
 
   const state = purchase.subscriptionState ?? '';
-  const lineItem =
-    purchase.lineItems?.find((item) => item.productId === productId) ??
-    purchase.lineItems?.[0];
   const expiryMs = parseMillis(lineItem?.expiryTime);
 
   // Everything except the entitling states is folded into "already expired", so

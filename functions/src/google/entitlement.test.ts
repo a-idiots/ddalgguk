@@ -257,4 +257,63 @@ describe('playSubscriptionRecord', () => {
     assert.equal(isRecordActive(result, NOW), true);
     assert.equal(isRecordActive(result, NOW + 21 * DAY), false);
   });
+
+  it('records the plan Play reports, not the one the caller claimed', () => {
+    // The subscriptionsv2 lookup is keyed by purchase token alone, so a caller
+    // can name any product it likes. Believing it would file a monthly
+    // purchase as an annual one.
+    const result = playSubscriptionRecord(
+      'yearly_v2',
+      {
+        ...activeSubscription,
+        lineItems: [
+          {productId: 'monthly_v1', expiryTime: iso(NOW + 20 * DAY)},
+        ],
+      },
+      NOW,
+    );
+    assert.equal(result.productId, 'monthly_v1');
+    assert.equal(result.expiresAtMs, NOW + 20 * DAY);
+  });
+
+  it('refuses a token whose plan grants no PRO', () => {
+    // Otherwise any subscription sold by the app could be redeemed for PRO by
+    // claiming a PRO product id alongside its token.
+    assert.throws(
+      () =>
+        playSubscriptionRecord(
+          'yearly_v2',
+          {
+            ...activeSubscription,
+            lineItems: [
+              {productId: 'newsletter_v1', expiryTime: iso(NOW + 300 * DAY)},
+            ],
+          },
+          NOW,
+        ),
+      UnsupportedProductError,
+    );
+  });
+
+  it('refuses to verify a one-time product as a subscription', () => {
+    assert.throws(
+      () =>
+        playSubscriptionRecord(
+          'lifetime_v1',
+          {...activeSubscription, lineItems: []},
+          NOW,
+        ),
+      MalformedTransactionError,
+    );
+  });
+
+  it('grants nothing when Play describes no line items', () => {
+    const result = playSubscriptionRecord(
+      'yearly_v2',
+      {...activeSubscription, lineItems: []},
+      NOW,
+    );
+    assert.equal(result.expiresAtMs, null);
+    assert.equal(isRecordActive(result, NOW), false);
+  });
 });
