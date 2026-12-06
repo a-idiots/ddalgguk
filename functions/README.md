@@ -102,10 +102,20 @@ npm install
 npm run certs   # Apple 루트 인증서 (공개 파일, 리포에 커밋되어 있음)
 ```
 
-### 1. App Store Connect API 키
+### 1. In-App Purchase 키 발급
 
-App Store Connect → Users and Access → Integrations → App Store Connect API에서
-**In-App Purchase** 권한이 있는 키를 만들고 `.p8`을 내려받는다.
+App Store Connect → Users and Access → **Integrations** → 사이드바 Keys 아래
+**In-App Purchase** → Generate In-App Purchase Key.
+
+`Team Keys`(App Store Connect API)가 **아니다**. App Store Server API는 전용
+In-App Purchase 키만 받는다. Team Key로는 401이 떨어진다. 역할(Finance, Developer
+등)을 고르는 화면이 나오면 잘못된 섹션에 있는 것이고, 내려받은 파일명이
+`AuthKey_*.p8`이면 Team Key, `SubscriptionKey_*.p8`이면 In-App Purchase 키다.
+
+키 생성에는 Account Holder 또는 Admin 권한이 필요하다. `.p8`은 한 번만
+내려받을 수 있다.
+
+Issuer ID는 같은 Integrations 키 페이지 상단에 표시되는 UUID다.
 
 ```bash
 firebase functions:secrets:set APP_STORE_KEY_ID       # 예: 2X9R4HXF34
