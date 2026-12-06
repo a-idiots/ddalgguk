@@ -234,4 +234,27 @@ describe('playSubscriptionRecord', () => {
     );
     assert.equal(result.expiresAtMs, NOW + 200 * DAY);
   });
+
+  it('maps an active monthly subscription', () => {
+    const result = playSubscriptionRecord(
+      'monthly_v1',
+      {
+        ...activeSubscription,
+        startTime: iso(NOW - 40 * DAY),
+        lineItems: [
+          {
+            productId: 'monthly_v1',
+            expiryTime: iso(NOW + 20 * DAY),
+            autoRenewingPlan: {autoRenewEnabled: true},
+          },
+        ],
+      },
+      NOW,
+    );
+    assert.equal(result.productId, 'monthly_v1');
+    assert.equal(result.kind, 'subscription');
+    assert.equal(result.expiresAtMs, NOW + 20 * DAY);
+    assert.equal(isRecordActive(result, NOW), true);
+    assert.equal(isRecordActive(result, NOW + 21 * DAY), false);
+  });
 });

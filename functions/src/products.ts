@@ -17,6 +17,12 @@ export interface ProProduct {
 export const PRO_PRODUCTS: Readonly<Record<string, ProProduct>> = {
   // Non-consumable, one-time purchase. Never expires.
   lifetime_v1: {kind: 'lifetime', purchasable: true},
+  // Auto-renewable monthly subscription. On Apple it shares a subscription
+  // group with yearly_v2 so switching plans replaces the existing one instead
+  // of charging for both; on Play it is its own subscription product with a
+  // single base plan, because the client allow-list is keyed by product id and
+  // two base plans of one product are indistinguishable there.
+  monthly_v1: {kind: 'subscription', purchasable: true},
   // Auto-renewable annual subscription.
   yearly_v2: {kind: 'subscription', purchasable: true},
   // Retired product id, briefly live in April 2026 before being renamed to

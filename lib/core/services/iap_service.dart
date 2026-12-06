@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:in_app_purchase/in_app_purchase.dart';
+import 'package:in_app_purchase_android/billing_client_wrappers.dart';
+import 'package:in_app_purchase_android/in_app_purchase_android.dart';
 
 import 'package:ddalgguk/core/providers/pro_provider.dart';
 import 'package:ddalgguk/core/services/entitlement_service.dart';
@@ -14,6 +16,7 @@ import 'package:ddalgguk/core/services/pending_verification_store.dart';
 // Register these exact IDs in App Store Connect and Google Play Console.
 // functions/src/products.ts must list the same set.
 const kProLifetimeProductId = 'lifetime_v1';
+const kProMonthlyProductId = 'monthly_v1';
 const kProAnnualProductId = 'yearly_v2';
 
 /// 2026년 4월에 잠깐 존재했던 연간 상품 ID. 더 이상 판매하지 않지만, 그때 구독한
@@ -23,21 +26,30 @@ const kLegacyProAnnualProductId = 'yearly_v1';
 /// PRO 권한을 주는 모든 상품 ID.
 const Set<String> kProProductIds = {
   kProLifetimeProductId,
+  kProMonthlyProductId,
   kProAnnualProductId,
   kLegacyProAnnualProductId,
 };
 
-/// 결제 화면에 연간 구독을 노출할지 여부.
+/// 자동 갱신 구독 상품.
 ///
-/// 현재 배포판은 일회성 결제만 판매한다. 연간 구독 로직(구매·복원·만료·서버 검증)은
-/// 전부 완성되어 있으므로, 다시 판매하려면 이 값만 true로 바꾸면 된다.
-/// App Store Connect / Play Console에서 `yearly_v2`가 판매 중인지 먼저 확인할 것.
-const bool kAnnualPlanEnabled = false;
+/// 일회성 결제와 달리 만료가 있고, 서로 갈아탈 수 있다. Apple에서는 셋 다 같은
+/// 구독 그룹에 있어야 전환 시 중복 청구가 되지 않고, Play에서는 각각 기본 요금제
+/// 하나짜리 별도 구독 상품이어야 한다 — 한 상품의 기본 요금제 여러 개로 만들면
+/// 스토어가 전부 같은 상품 ID로 돌려줘서 여기 목록으로 구분할 수 없다.
+const Set<String> kProSubscriptionProductIds = {
+  kProMonthlyProductId,
+  kProAnnualProductId,
+  kLegacyProAnnualProductId,
+};
 
-/// 결제 화면에서 살 수 있는 상품 목록.
-List<String> get kPurchasableProductIds => [
+/// 결제 화면에서 살 수 있는 상품. 이 순서대로 카드가 그려진다.
+///
+/// 스토어의 상품 조회 응답 순서는 보장되지 않으므로 표시 순서는 여기서 정한다.
+const List<String> kPurchasableProductIds = [
   kProLifetimeProductId,
-  if (kAnnualPlanEnabled) kProAnnualProductId,
+  kProAnnualProductId,
+  kProMonthlyProductId,
 ];
 
 // ── Events ─────────────────────────────────────────────────────────────────
@@ -235,14 +247,10 @@ class IapService {
         return '상품 정보를 불러올 수 없습니다.\n($productId)';
       }
       final product = matches.first;
+      final purchaseParam = await _purchaseParamFor(product);
       _beginPurchase(productId);
       final started = await InAppPurchase.instance.buyNonConsumable(
-        purchaseParam: PurchaseParam(
-          productDetails: product,
-          // Apple의 appAccountToken으로 전달된다. 이 값이 있으면 서버가 갱신·환불
-          // 알림을 받았을 때 어느 계정의 결제인지 바로 찾을 수 있다.
-          applicationUserName: _appAccountToken(),
-        ),
+        purchaseParam: purchaseParam,
       );
       if (!started) {
         _endPurchase();
@@ -264,6 +272,73 @@ class IapService {
 
   bool _isCancellation(String code) =>
       code == 'userCancelled' || code == 'storekit2_purchase_cancelled';
+
+  /// 결제 파라미터를 만든다.
+  ///
+  /// Android에서 구독을 다른 구독으로 바꿀 때는 기존 구매를 함께 넘겨야 한다.
+  /// 그러지 않으면 Play가 "이미 보유한 상품"이라며 거절해서, 월간 구독자가
+  /// 연간으로 올라갈 길이 없어진다. iOS는 같은 구독 그룹 안의 상품을 그냥 사면
+  /// StoreKit이 알아서 교체하므로 추가 정보가 필요 없다.
+  Future<PurchaseParam> _purchaseParamFor(ProductDetails product) async {
+    // Apple의 appAccountToken(Android에서는 obfuscatedAccountId)으로 전달된다.
+    // 이 값이 있으면 서버가 갱신·환불 알림을 받았을 때 어느 계정의 결제인지
+    // 바로 찾을 수 있다.
+    final accountToken = _appAccountToken();
+
+    if (defaultTargetPlatform != TargetPlatform.android ||
+        !kProSubscriptionProductIds.contains(product.id)) {
+      return PurchaseParam(
+        productDetails: product,
+        applicationUserName: accountToken,
+      );
+    }
+
+    final current = await _ownedAndroidSubscription(exceptProductId: product.id);
+    return GooglePlayPurchaseParam(
+      productDetails: product,
+      applicationUserName: accountToken,
+      changeSubscriptionParam: current == null
+          ? null
+          : ChangeSubscriptionParam(
+              oldPurchaseDetails: current,
+              // 남은 기간을 금액으로 환산해 새 요금제에 얹어준다. 업그레이드와
+              // 다운그레이드 모두 즉시 반영되므로, 어느 쪽이든 결제 직후 새
+              // 영수증이 흘러와 권한 갱신 경로가 하나로 유지된다.
+              replacementMode: ReplacementMode.withTimeProration,
+            ),
+    );
+  }
+
+  /// 지금 보유 중인 다른 PRO 구독을 찾는다.
+  ///
+  /// 찾지 못하면 null. 조회가 실패했다고 결제를 막지는 않는다 — 전환 정보 없이
+  /// 시도하면 Play가 거절할 뿐이고, 여기서 막으면 첫 구독자까지 함께 막힌다.
+  Future<GooglePlayPurchaseDetails?> _ownedAndroidSubscription({
+    required String exceptProductId,
+  }) async {
+    try {
+      final addition = InAppPurchase.instance
+          .getPlatformAddition<InAppPurchaseAndroidPlatformAddition?>();
+      if (addition == null) {
+        return null;
+      }
+      final response = await addition.queryPastPurchases();
+      for (final purchase in response.pastPurchases) {
+        if (purchase.productID == exceptProductId ||
+            !kProSubscriptionProductIds.contains(purchase.productID)) {
+          continue;
+        }
+        // 아직 결제가 끝나지 않은 구독은 교체 대상이 될 수 없다.
+        if (purchase.status == PurchaseStatus.pending) {
+          continue;
+        }
+        return purchase;
+      }
+    } catch (e) {
+      debugPrint('Could not look up the current subscription: $e');
+    }
+    return null;
+  }
 
   String? _appAccountToken() {
     final uid = FirebaseAuth.instance.currentUser?.uid;

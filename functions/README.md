@@ -12,6 +12,42 @@
 - 환불·해지·만료를 서버에서 반영할 방법이 없었고,
 - 기기 간 동기화가 불가능했다.
 
+## 판매 상품
+
+`src/products.ts`가 유일한 기준이고, 클라이언트의 `lib/core/services/iap_service.dart`가
+같은 목록을 들고 있어야 한다. 둘이 어긋나면 앱이 보내지 않는 영수증이 생기거나,
+서버가 모르는 상품으로 409가 떨어진다.
+
+| 상품 ID | 종류 | 판매 |
+| --- | --- | --- |
+| `lifetime_v1` | 일회성(비소모성) | O |
+| `monthly_v1` | 월간 자동 갱신 구독 | O |
+| `yearly_v2` | 연간 자동 갱신 구독 | O |
+| `yearly_v1` | 연간 구독 (2026년 4월 한정) | X — 기존 구독자만 인정 |
+
+스토어 등록에서 꼭 맞춰야 하는 두 가지:
+
+- **Apple**: `monthly_v1`과 `yearly_v2`는 **같은 subscription group**에 넣는다. 그래야
+  요금제를 바꿀 때 기존 구독이 교체된다. 다른 그룹에 두면 두 구독이 동시에
+  청구되고, 서버는 둘 다 유효한 것으로 보아 만료가 늦은 쪽을 권한으로 쓴다.
+
+  그룹 안에서 **`yearly_v2`가 Level 1, `monthly_v1`이 Level 2**다. Level이 전환
+  방향을 정한다 — 월간(2) → 연간(1)은 업그레이드라 즉시 전환되고 같은
+  `originalTransactionId`로 새 트랜잭션이 와서 레코드 하나가 교체된다. 연간(1) →
+  월간(2)은 다운그레이드라 현재 기간이 끝날 때까지 연간이 유지되고,
+  `DID_CHANGE_RENEWAL_PREF`가 먼저 도착하지만 `expiresDate`와 productId는 그대로다.
+  Level을 거꾸로 주면 연간 구독자가 월간으로 내려갈 때 즉시 전환과 비례 환불이
+  일어난다.
+
+  그룹의 Display Name은 사용자가 iOS 설정 → 구독에서 보는 문구이므로 특정 주기를
+  가리키지 않는 이름이어야 한다. 그룹 reference name과 display name은 언제든
+  바꿀 수 있지만, **그룹과 상품은 한 번 만들면 삭제할 수 없고 상품 ID도 재사용할 수
+  없다** — 이름이 마음에 안 든다고 새로 만들지 말고 고쳐 쓸 것.
+- **Play**: 월간과 연간은 **각각 별도의 구독 상품**(기본 요금제 1개)으로 만든다. 한
+  구독 상품의 기본 요금제 두 개로 만들면 `queryProductDetails`가 둘 다 같은 상품
+  ID로 돌려주기 때문에, 상품 ID로 짜인 허용 목록·결제 화면·`activeProductId`가
+  월간과 연간을 구분하지 못한다.
+
 ## 엔드포인트
 
 세 개 모두 `asia-northeast3`에 배포된다 (`src/config.ts`의 `REGION`).
@@ -179,14 +215,29 @@ firebase emulators:start --only functions,firestore
    `isPro: true`, `activeKind: 'lifetime'`이 생기는지 확인.
 2. 앱 삭제 후 재설치 → 실행만 해도 복원되어 PRO가 유지되는지 확인
    (앱 시작 시 옵저버가 붙기 때문에 결제 화면을 열지 않아도 된다).
-3. `kAnnualPlanEnabled = true`로 바꾸고 `yearly_v2` 구독 → Sandbox 구독은 빠르게
-   갱신/만료되므로 `DID_RENEW`, `EXPIRED` 알림과 `expiresAtMs` 변화를 관찰.
-4. App Store Connect에서 환불 처리 → `REFUND` 알림으로 `isPro`가 false가 되는지 확인.
+3. `monthly_v1` 구독 → Sandbox 구독은 빠르게 갱신/만료되므로(월간은 5분) `DID_RENEW`,
+   `EXPIRED` 알림과 `expiresAtMs` 변화를 관찰.
+4. 월간 구독 상태에서 `yearly_v2` 구매 → 같은 subscription group이라면
+   `originalTransactionId`가 유지되어 `records`가 **하나로 유지된 채**
+   `activeProductId`만 `yearly_v2`로 바뀌어야 한다. 레코드가 두 개로 늘어나면
+   두 상품이 서로 다른 그룹에 있다는 뜻이다.
+5. App Store Connect에서 환불 처리 → `REFUND` 알림으로 `isPro`가 false가 되는지 확인.
+
+Android는 라이선스 테스터 계정으로 같은 순서를 밟되, 4번은 Play가 새 purchaseToken을
+발급하므로 레코드가 두 개가 되는 것이 정상이다. 구형 레코드는 다음 `syncEntitlement`에서
+만료로 정리된다.
 
 ## 아직 안 되어 있는 것
 
 - **Play 실시간 개발자 알림(RTDN)** 은 붙이지 않았다. Android 구독의 만료·환불은
   `syncEntitlement`(앱 시작/복귀)로 반영된다. iOS는 알림 웹훅이 있어 즉시 반영된다.
+  월간 구독이 생기면서 갱신 이벤트가 연 12배로 늘었으므로, Android 쪽 반영 지연이
+  눈에 띄기 시작하면 여기부터 손대면 된다.
 - **주기적 만료 청소 작업**이 없다. `isPro`가 낡은 채 남아 있을 수 있지만, 클라이언트가
   `expiresAt`을 다시 확인하므로 접근 권한이 새지는 않는다. 집계·통계 용도로 정확한
-  값이 필요해지면 스케줄 함수를 추가하면 된다.
+  값이 필요해지면 스케줄 함수를 추가하면 된다. 월간 구독은 만료 주기가 짧아 낡은
+  문서가 훨씬 자주 생긴다.
+- **Play 요금제 전환 시 구형 레코드를 즉시 대체하지 않는다.** 응답의
+  `linkedPurchaseToken`을 읽으면 바로 이어 붙일 수 있지만, 지금은 다음
+  `syncEntitlement`에서 구형 토큰이 만료로 정리되기를 기다린다. `summarize`가 만료가
+  가장 늦은 레코드를 고르므로 그 사이에 권한이 끊기지는 않는다.

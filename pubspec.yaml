@@ -80,6 +80,8 @@ dependencies:
   image_picker: ^1.1.2
   image: ^4.3.0
   in_app_purchase: ^3.2.0
+  # Play 전용 기능(구독 요금제 전환)을 직접 쓰기 위해 명시한다.
+  in_app_purchase_android: ^0.4.0
   home_widget: ^0.7.0
   in_app_review: ^2.0.11
 

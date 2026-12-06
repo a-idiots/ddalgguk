@@ -18,12 +18,17 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class FakeStore extends InAppPurchasePlatform {
   final updates = StreamController<List<PurchaseDetails>>.broadcast();
+  final boughtProductIds = <String>[];
   int buyCalls = 0;
   int restoreCalls = 0;
   int completedPurchases = 0;
   bool startsPurchase = true;
   bool queryFails = false;
   PlatformException? purchaseError;
+
+  /// 스토어가 돌려줄 상품. 조회 응답 순서는 보장되지 않으므로, 여러 개를 파는
+  /// 테스트는 일부러 화면 순서와 다르게 넣어 둔다.
+  List<String> catalog = [kProLifetimeProductId];
 
   @override
   Stream<List<PurchaseDetails>> get purchaseStream => updates.stream;
@@ -40,14 +45,15 @@ class FakeStore extends InAppPurchasePlatform {
     }
     return ProductDetailsResponse(
       productDetails: [
-        ProductDetails(
-          id: kProLifetimeProductId,
-          title: 'PRO',
-          description: 'Lifetime',
-          price: '₩19,900',
-          rawPrice: 19900,
-          currencyCode: 'KRW',
-        ),
+        for (final id in catalog)
+          ProductDetails(
+            id: id,
+            title: 'PRO',
+            description: 'Lifetime',
+            price: '₩19,900',
+            rawPrice: 19900,
+            currencyCode: 'KRW',
+          ),
       ],
       notFoundIDs: [],
     );
@@ -56,6 +62,7 @@ class FakeStore extends InAppPurchasePlatform {
   @override
   Future<bool> buyNonConsumable({required PurchaseParam purchaseParam}) async {
     buyCalls++;
+    boughtProductIds.add(purchaseParam.productDetails.id);
     final error = purchaseError;
     if (error != null) {
       throw error;
@@ -73,10 +80,10 @@ class FakeStore extends InAppPurchasePlatform {
     completedPurchases++;
   }
 
-  void send(PurchaseStatus status) {
+  void send(PurchaseStatus status, {String productId = kProLifetimeProductId}) {
     updates.add([
       PurchaseDetails(
-        productID: kProLifetimeProductId,
+        productID: productId,
         verificationData: PurchaseVerificationData(
           localVerificationData: '',
           serverVerificationData: 'test-purchase-token',
@@ -229,6 +236,64 @@ void main() {
     final service = container.read(iapServiceProvider);
     expect(await service.buy(kProLifetimeProductId), isNotNull);
     expect(store.buyCalls, 0);
+  });
+
+  testWidgets('the paywall orders plans itself and can buy the monthly one', (
+    tester,
+  ) async {
+    // 스토어가 돌려주는 순서를 믿지 않는다는 것이 이 테스트의 요점이라, 화면에
+    // 그려져야 할 순서와 반대로 넣는다.
+    store.catalog = [
+      kProMonthlyProductId,
+      kProAnnualProductId,
+      kProLifetimeProductId,
+    ];
+    tester.view.physicalSize = const Size(480, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => showProPlanPopup(context, 0),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    final titles = tester
+        .widgetList<Text>(find.byType(Text))
+        .map((text) => text.data)
+        .where((data) => data == '일회성 결제' || data == '연간 결제' || data == '월간 결제')
+        .toList();
+    expect(titles, ['일회성 결제', '연간 결제', '월간 결제']);
+
+    // 일회성이 기본 선택이므로 구독 안내 문구는 아직 없다.
+    expect(find.textContaining('자동으로 갱신됩니다'), findsNothing);
+    expect(find.widgetWithText(ElevatedButton, '딸꾹PRO 시작하기'), findsOneWidget);
+
+    await tester.tap(find.text('월간 결제'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('자동으로 갱신됩니다'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(ElevatedButton, '딸꾹PRO 구독하기'));
+    await tester.pump();
+    expect(store.boughtProductIds, [kProMonthlyProductId]);
+
+    // 결제를 끝맺어 감시 타이머를 거둔다.
+    store.send(PurchaseStatus.canceled, productId: kProMonthlyProductId);
+    await tester.pumpAndSettle();
+    debugDefaultTargetPlatformOverride = null;
   });
 
   for (final pending in [true, false]) {

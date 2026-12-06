@@ -18,12 +18,34 @@ const _kPrivacyUrl =
 /// 실제 청구 금액은 항상 스토어에서 받아온 값을 쓴다. 정가는 스토어가 알려주지
 /// 않는 값이라 여기 둘 수밖에 없는데, 원화 가격일 때만 보여준다 — 다른 나라
 /// 스토어프론트에서 원화 정가를 취소선으로 붙이면 사실과 달라진다.
+///
+/// 목록에 없는 상품은 취소선 없이 실제 가격만 보여준다.
 const Map<String, String> _kKrwListPrice = {
   kProLifetimeProductId: '29,900원',
   kProAnnualProductId: '14,900원',
 };
 
 const String _kKrwCurrencyCode = 'KRW';
+
+/// 카드에 쓰는 상품 설명.
+class _PlanCopy {
+  const _PlanCopy(this.title, this.subtitle);
+
+  final String title;
+  final String subtitle;
+}
+
+const Map<String, _PlanCopy> _kPlanCopy = {
+  kProLifetimeProductId: _PlanCopy('일회성 결제', '한번의 결제로 프로 기능을 영원히!'),
+  kProAnnualProductId: _PlanCopy('연간 결제', '1년마다 자동 갱신'),
+  kProMonthlyProductId: _PlanCopy('월간 결제', '매달 자동 갱신'),
+};
+
+/// 카드를 그릴 순서. 스토어의 상품 조회 응답 순서는 보장되지 않는다.
+int _displayRank(String productId) {
+  final index = kPurchasableProductIds.indexOf(productId);
+  return index == -1 ? kPurchasableProductIds.length : index;
+}
 
 Future<void> _launchUrl(String url) async {
   final uri = Uri.parse(url);
@@ -118,13 +140,16 @@ class _ProPlanPopupState extends ConsumerState<ProPlanPopup> {
       if (!mounted) {
         return;
       }
+      // 서비스가 캐시해 둔 목록을 그대로 정렬하면 캐시까지 흔들리므로 복사한다.
+      final ordered = [...products]
+        ..sort((a, b) => _displayRank(a.id).compareTo(_displayRank(b.id)));
       setState(() {
-        _products = products;
+        _products = ordered;
         _loadingProducts = false;
-        _productError = products.isEmpty ? '상품 정보를 불러올 수 없습니다.' : null;
-        if (!products.any((p) => p.id == _selectedProductId) &&
-            products.isNotEmpty) {
-          _selectedProductId = products.first.id;
+        _productError = ordered.isEmpty ? '상품 정보를 불러올 수 없습니다.' : null;
+        if (!ordered.any((p) => p.id == _selectedProductId) &&
+            ordered.isNotEmpty) {
+          _selectedProductId = ordered.first.id;
         }
       });
     } catch (e) {
@@ -219,7 +244,7 @@ class _ProPlanPopupState extends ConsumerState<ProPlanPopup> {
   }
 
   bool get _selectionIsSubscription =>
-      _selectedProductId == kProAnnualProductId;
+      kProSubscriptionProductIds.contains(_selectedProductId);
 
   String get _ctaLabel =>
       _selectionIsSubscription ? '딸꾹PRO 구독하기' : '딸꾹PRO 시작하기';
@@ -433,12 +458,14 @@ class _PaymentCard extends StatelessWidget {
   final bool isSelected;
   final VoidCallback? onTap;
 
-  bool get _isSubscription => product.id == kProAnnualProductId;
+  /// 스토어가 알려준 이름은 플랜을 구분하기엔 길고 일정하지 않아서, 카드 문구는
+  /// 상품 ID로 정한다. 모르는 상품이면 스토어 이름으로 되돌아간다.
+  _PlanCopy get _copy =>
+      _kPlanCopy[product.id] ?? _PlanCopy(product.title, product.description);
 
-  String get _title => _isSubscription ? '연간 결제' : '일회성 결제';
+  String get _title => _copy.title;
 
-  String get _subtitle =>
-      _isSubscription ? '1년마다 자동 갱신' : '한번의 결제로 프로 기능을 영원히!';
+  String get _subtitle => _copy.subtitle;
 
   /// 스토어가 알려주지 않는 정가는 원화 가격일 때만 취소선으로 보여준다.
   String? get _listPrice => product.currencyCode == _kKrwCurrencyCode

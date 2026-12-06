@@ -213,6 +213,30 @@ describe('mergeRecord', () => {
     assert.equal(merged[key]?.expiresAtMs, NOW + 395 * DAY);
   });
 
+  it('replaces the plan when a subscriber switches monthly to annual', () => {
+    // Apple keeps the originalTransactionId across a plan change inside a
+    // subscription group, so the upgrade lands on the existing record instead
+    // of leaving both plans active side by side.
+    const key = 'app_store_2000000222';
+    const monthly = subscription({
+      productId: 'monthly_v1',
+      signedAtMs: NOW - DAY,
+      expiresAtMs: NOW + 10 * DAY,
+      latestTransactionId: '3000000001',
+    });
+    const upgraded = subscription({
+      productId: 'yearly_v2',
+      signedAtMs: NOW,
+      expiresAtMs: NOW + 365 * DAY,
+      latestTransactionId: '3000000002',
+      purchaseDateMs: NOW,
+    });
+    const merged = mergeRecord({[key]: monthly}, upgraded);
+    assert.deepEqual(Object.keys(merged), [key]);
+    assert.equal(merged[key]?.productId, 'yearly_v2');
+    assert.equal(merged[key]?.expiresAtMs, NOW + 365 * DAY);
+  });
+
   it('keeps the newer expiry when an out-of-order payload arrives', () => {
     // EXPIRED delivered after DID_RENEW: the renewal must survive.
     const key = 'app_store_2000000222';
